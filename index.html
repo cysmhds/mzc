@@ -39,6 +39,10 @@
     .split-item { font-size: 0.85rem; padding: 8px 0; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; }
     .split-item:last-child { border-bottom: none; }
     .ex-pill { display: inline-block; background: #0f172a; padding: 4px 8px; border-radius: 6px; font-size: 0.8rem; margin: 2px; color: #cbd5e1; }
+    .readiness-box { background: #0f172a; border-left: 4px solid var(--green); padding: 10px 12px; border-radius: 8px; font-size: 0.85rem; margin-bottom: 12px; line-height: 1.4; }
+    .readiness-box.low { border-left-color: var(--amber); }
+    .shutdown-banner { background: var(--red); color: #fff; padding: 14px; border-radius: 12px; margin-bottom: 14px; font-weight: 700; border: 2px solid #fecaca; box-shadow: 0 0 20px rgba(239,68,68,0.5); }
+    .shutdown-banner small { display: block; font-weight: 400; margin-top: 4px; font-size: 0.88rem; }
   </style>
 </head>
 <body>
@@ -54,9 +58,19 @@
     </div>
   </div>
 
+  <!-- HIGH-CONTRAST PHYSIOLOGICAL SHUTDOWN BANNER -->
+  <div id="shutdownBanner" class="shutdown-banner" style="display:none;">
+    ⚠️ COACH SHUTDOWN ALERT — CAP WORKOUT AFTER THIS REST
+    <small id="shutdownReason"></small>
+  </div>
+
   <!-- SETUP PANEL -->
   <div id="setupCard" class="card">
-    <label>Workout Recipe</label>
+    <div id="readinessBox" class="readiness-box" style="display:none;"></div>
+    <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+      <label style="margin:0;">Workout Recipe</label>
+      <span id="calibrationBadge" class="badge" style="font-size:0.7rem;">Loading...</span>
+    </div>
     <select id="recipeSelect" onchange="onRecipeChange()"></select>
     <div id="recipePreview" style="margin-bottom: 12px;"></div>
     <div style="display:flex; gap:10px;">
@@ -105,7 +119,7 @@
   <button id="finishBtn" class="btn btn-red" style="display:none; margin-bottom:20px;" onclick="finishSession()">END WORKOUT (CAPTURE FINAL TROUGH HR & SAVE)</button>
 
   <script>
-    const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzTxbeG68eoyYe7amHpq2ums_o13y0lW1F6wAjMvR3yinqH-hgDvEICF5OXYY5IAgyg/exec';
+    const APPS_SCRIPT_URL = 'https://google.com';
     const GRACE_WINDOW_MS = 15000;
 
     let appData = null;
@@ -117,6 +131,8 @@
     let roundsData = [];
     let activeRound = null;
     let lastCurveBucket = 0;
+    let shutdownTriggeredForRound = 0;
+    let audioCtx = null;
 
     window.onload = async () => {
       try {
@@ -135,6 +151,15 @@
         if (data.scheduledToday && data.recipes[data.scheduledToday.recipeName]) {
           sel.value = data.scheduledToday.recipeName;
         }
+
+        if (data.readiness && data.readiness.fuelStatus) {
+          const fs = data.readiness.fuelStatus;
+          const rBox = document.getElementById('readinessBox');
+          rBox.style.display = 'block';
+          rBox.className = fs.level === 'LOW_FUEL' ? 'readiness-box low' : 'readiness-box';
+          rBox.innerHTML = `<strong>72h Fuel Status (${fs.level.replace('_', ' ')}):</strong> ${fs.recommendation}`;
+        }
+
         onRecipeChange();
       } catch (err) {
         alert('Error loading recipes from Google Sheet: ' + err.message);
@@ -153,9 +178,88 @@
         document.getElementById('liveWattsInput').value = bike.targetWatts;
         document.getElementById('bikeSecInput').value = bike.targetBikeSec || 60;
       }
+      if (appData.readiness && appData.readiness.recipeGuardrails && appData.readiness.recipeGuardrails[name]) {
+        const gr = appData.readiness.recipeGuardrails[name];
+        document.getElementById('calibrationBadge').textContent = gr.calibrationStage;
+      }
+    }
+
+    function unlockAudio() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) audioCtx = new AudioContext();
+      }
+      if (audioCtx && audioCtx.state === 'suspended') {
+        audioCtx.resume();
+      }
+    }
+
+    // Plays 3 high-contrast alert beeps at 1-second intervals
+    function playThreeBeeps() {
+      unlockAudio();
+      if (!audioCtx) return;
+      [0, 1, 2].forEach(offsetSec => {
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(880, audioCtx.currentTime + offsetSec);
+        gain.gain.setValueAtTime(0.35, audioCtx.currentTime + offsetSec);
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + offsetSec + 0.35);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start(audioCtx.currentTime + offsetSec);
+        osc.stop(audioCtx.currentTime + offsetSec + 0.36);
+      });
+    }
+
+    function triggerShutdownAlert(reason) {
+      if (!activeRound || shutdownTriggeredForRound === activeRound.roundNum) return;
+      shutdownTriggeredForRound = activeRound.roundNum;
+      document.getElementById('shutdownReason').textContent = reason;
+      document.getElementById('shutdownBanner').style.display = 'block';
+      playThreeBeeps();
+    }
+
+    function evaluatePhysiologicalGuardrails(restElapsedSec) {
+      if (!activeRound || activeRound.roundNum < 2 || !appData || !appData.readiness) return;
+      const recipeName = document.getElementById('recipeSelect').value;
+      const gr = appData.readiness.recipeGuardrails[recipeName];
+      if (!gr) return;
+
+      const pk = activeRound.peakHr || 0;
+      const tr = activeRound.endTroughHr || 0;
+      const currentDrop = pk - tr;
+      const targetRest = gr.targetRestSec || 60;
+
+      // 1. Recovery Collapse check once rest reaches targetRestSec
+      if (restElapsedSec >= targetRest && currentDrop < gr.minExpectedDropAtTargetRest) {
+        triggerShutdownAlert(
+          `Round ${activeRound.roundNum} recovery drop is only ${currentDrop} bpm at ${restElapsedSec}s (expected ≥ ${gr.minExpectedDropAtTargetRest} bpm).`
+        );
+        return;
+      }
+
+      // 2. Incomplete Recovery Ceiling (trough stays too elevated at end of target rest)
+      if (restElapsedSec >= targetRest && tr > gr.maxSafeTroughHr) {
+        triggerShutdownAlert(
+          `Trough HR stayed elevated at ${tr} bpm after ${restElapsedSec}s rest (ceiling ${gr.maxSafeTroughHr} bpm).`
+        );
+        return;
+      }
+
+      // 3. Consecutive Redline Peak HR Breach
+      if (roundsData.length >= 1) {
+        const prevPk = roundsData[roundsData.length - 1].peakHr || 0;
+        if (pk >= gr.maxSafePeakHr && prevPk >= gr.maxSafePeakHr) {
+          triggerShutdownAlert(
+            `Consecutive redline peaks (${prevPk} & ${pk} bpm ≥ ${gr.maxSafePeakHr} bpm ceiling).`
+          );
+        }
+      }
     }
 
     async function connectBLE() {
+      unlockAudio();
       if (!navigator.bluetooth) {
         alert('Web Bluetooth is not available here. Use Bluefy on iOS/iPadOS, or Chrome/Edge over https:// or http://localhost.');
         return;
@@ -227,6 +331,7 @@
           renderSplits();
         }
         updateSecondaryDisplay();
+        evaluatePhysiologicalGuardrails(Math.floor(elapsedMs / 1000));
       }
     }
 
@@ -256,13 +361,13 @@
         const s = String(sec % 60).padStart(2, '0');
         document.getElementById('phaseTimer').textContent = `${m}:${s}`;
 
-        // Capture 30-second HR recovery checkpoints (30s, 60s, 90s, 120s...) during REST
         if (state === 'REST' && activeRound && currentHr) {
           const bucket = Math.floor(sec / 30);
           if (bucket > lastCurveBucket) {
             lastCurveBucket = bucket;
             activeRound.recoveryCurve.push(`${bucket * 30}s:${currentHr}`);
           }
+          evaluatePhysiologicalGuardrails(sec);
         }
       }, 250);
     }
@@ -272,6 +377,7 @@
     }
 
     function startWarmup() {
+      unlockAudio();
       state = 'WARMUP';
       warmupData.startHr = currentHr;
       document.getElementById('setupCard').style.display = 'none';
