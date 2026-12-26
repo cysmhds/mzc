@@ -106,6 +106,7 @@
 
   <script>
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzTxbeG68eoyYe7amHpq2ums_o13y0lW1F6wAjMvR3yinqH-hgDvEICF5OXYY5IAgyg/exec';
+    const GRACE_WINDOW_MS = 15000; // 15-second overshoot/undershoot window across transitions
 
     let appData = null;
     let currentHr = null;
@@ -169,8 +170,8 @@
         char.addEventListener('characteristicvaluechanged', e => {
           const val = e.target.value;
           const flags = val.getUint8(0);
-          currentHr = (flags & 0x01) ? val.getUint16(1, true) : val.getUint8(1);
-          document.getElementById('liveHr').textContent = currentHr;
+          const hr = (flags & 0x01) ? val.getUint16(1, true) : val.getUint8(1);
+          processIncomingHr(hr);
         });
         const badge = document.getElementById('bleBadge');
         badge.textContent = device.name || 'Myzone Connected';
@@ -178,6 +179,77 @@
         document.getElementById('connectBtn').style.display = 'none';
       } catch (err) {
         alert('Bluetooth error: ' + err.message + '\nMake sure you are using Bluefy on iOS/iPadOS and your strap is wet/active.');
+      }
+    }
+
+    function processIncomingHr(hr) {
+      currentHr = hr;
+      document.getElementById('liveHr').textContent = hr;
+
+      if (!hr || state === 'IDLE') return;
+      const elapsedMs = Date.now() - phaseStartMs;
+
+      if (state === 'WARMUP') {
+        if (warmupData.startHr === null) {
+          warmupData.startHr = hr;
+          document.getElementById('anchorHrDisplay').textContent = hr;
+        }
+      } else if (state === 'WORK' && activeRound) {
+        // 1. Extend previous rest's trough tracking into the first 15s of the new work round
+        if (elapsedMs <= GRACE_WINDOW_MS) {
+          if (roundsData.length > 0) {
+            const prevRound = roundsData[roundsData.length - 1];
+            if (prevRound.endTroughHr === null || hr < prevRound.endTroughHr) {
+              prevRound.endTroughHr = hr;
+              activeRound.startTroughHr = hr;
+              renderSplits();
+            }
+          } else {
+            // Round 1: check if HR dips right after Warmup ends
+            if (warmupData.endHr === null || hr < warmupData.endHr) {
+              warmupData.endHr = hr;
+              activeRound.startTroughHr = hr;
+              renderSplits();
+            }
+          }
+        }
+
+        // 2. Continuously track highest Peak HR during active work
+        if (activeRound.peakHr === null || hr > activeRound.peakHr) {
+          activeRound.peakHr = hr;
+        }
+        updateSecondaryDisplay();
+      } else if (state === 'REST' && activeRound) {
+        // 1. Extend Peak HR tracking into the first 15s of recovery (post-sprint overshoot)
+        if (elapsedMs <= GRACE_WINDOW_MS && (activeRound.peakHr === null || hr > activeRound.peakHr)) {
+          activeRound.peakHr = hr;
+          // Reset trough from the new true peak so early climb isn't counted as trough
+          activeRound.endTroughHr = hr;
+          renderSplits();
+        }
+
+        // 2. Continuously track lowest Trough HR during recovery
+        if (activeRound.endTroughHr === null || hr < activeRound.endTroughHr) {
+          activeRound.endTroughHr = hr;
+          renderSplits();
+        }
+        updateSecondaryDisplay();
+      }
+    }
+
+    function updateSecondaryDisplay() {
+      const disp = document.getElementById('anchorHrDisplay');
+      const lbl = document.getElementById('anchorHrLabel');
+      if (state === 'WORK' && activeRound) {
+        disp.textContent = activeRound.peakHr || '--';
+        disp.style.color = 'var(--amber)';
+        lbl.textContent = 'ROUND PEAK HR';
+      } else if (state === 'REST' && activeRound) {
+        const pk = activeRound.peakHr || '--';
+        const tr = activeRound.endTroughHr || '--';
+        disp.textContent = `${pk} → ${tr}`;
+        disp.style.color = 'var(--light-blue)';
+        lbl.textContent = 'PEAK → LOWEST TROUGH';
       }
     }
 
@@ -217,16 +289,20 @@
         warmupData.durationSec = elapsed;
         beginWorkRound(1, snapHr);
       } else if (state === 'WORK') {
-        activeRound.peakHr = snapHr;
+        if (snapHr && (activeRound.peakHr === null || snapHr > activeRound.peakHr)) {
+          activeRound.peakHr = snapHr;
+        }
         activeRound.roundDurationSec = elapsed;
         activeRound.watts = Number(document.getElementById('liveWattsInput').value) || 0;
         activeRound.bikeDurationSec = Number(document.getElementById('bikeSecInput').value) || 60;
         beginRestPeriod();
       } else if (state === 'REST') {
-        activeRound.endTroughHr = snapHr;
+        if (snapHr && (activeRound.endTroughHr === null || snapHr < activeRound.endTroughHr)) {
+          activeRound.endTroughHr = snapHr;
+        }
         activeRound.restDurationSec = elapsed;
         roundsData.push(activeRound);
-        beginWorkRound(roundsData.length + 1, snapHr);
+        beginWorkRound(roundsData.length + 1, activeRound.endTroughHr);
       }
       renderSplits();
     }
@@ -236,7 +312,7 @@
       activeRound = {
         roundNum: roundNum,
         startTroughHr: startingTroughHr,
-        peakHr: null,
+        peakHr: currentHr || startingTroughHr || null,
         endTroughHr: null,
         roundDurationSec: 0,
         restDurationSec: 0,
@@ -246,29 +322,30 @@
       document.getElementById('phaseTitle').textContent = `ROUND ${roundNum} — ACTIVE WORK`;
       document.getElementById('phaseTitle').style.color = 'var(--amber)';
       document.getElementById('roundBadge').textContent = `Round ${roundNum}`;
-      document.getElementById('anchorHrDisplay').textContent = startingTroughHr || '--';
-      document.getElementById('anchorHrLabel').textContent = 'START TROUGH HR';
       document.getElementById('wattsAdjustBox').style.display = 'block';
       document.getElementById('finishBtn').style.display = 'none';
       const btn = document.getElementById('lapBtn');
       btn.textContent = `LAP: END ROUND ${roundNum} (CAPTURE PEAK HR)`;
       btn.className = 'btn btn-amber';
       startClock();
+      updateSecondaryDisplay();
     }
 
     function beginRestPeriod() {
       state = 'REST';
+      if (activeRound.endTroughHr === null) {
+        activeRound.endTroughHr = currentHr || activeRound.peakHr || null;
+      }
       const nextRoundNum = activeRound.roundNum + 1;
       document.getElementById('phaseTitle').textContent = `ROUND ${activeRound.roundNum} — RECOVERY`;
       document.getElementById('phaseTitle').style.color = 'var(--light-blue)';
-      document.getElementById('anchorHrDisplay').textContent = activeRound.peakHr || '--';
-      document.getElementById('anchorHrLabel').textContent = 'PEAK HR';
       document.getElementById('wattsAdjustBox').style.display = 'none';
       document.getElementById('finishBtn').style.display = 'block';
       const btn = document.getElementById('lapBtn');
       btn.textContent = `END RECOVERY / START ROUND ${nextRoundNum}`;
       btn.className = 'btn btn-light-blue';
       startClock();
+      updateSecondaryDisplay();
     }
 
     function renderSplits() {
@@ -278,14 +355,16 @@
         html += `<div class="split-item"><span>Round ${r.roundNum} (${r.watts}W)</span><span>Trough: ${r.startTroughHr || '-'} → Peak: ${r.peakHr || '-'} → Rest Trough: ${r.endTroughHr || '-'}</span></div>`;
       });
       if (activeRound && state === 'REST') {
-        html += `<div class="split-item" style="color:var(--light-blue);"><span>Round ${activeRound.roundNum} (Recovering...)</span><span>Start: ${activeRound.startTroughHr || '-'} → Peak: ${activeRound.peakHr || '-'} bpm</span></div>`;
+        html += `<div class="split-item" style="color:var(--light-blue);"><span>Round ${activeRound.roundNum} (Recovering...)</span><span>Start: ${activeRound.startTroughHr || '-'} → Peak: ${activeRound.peakHr || '-'} → Trough: ${activeRound.endTroughHr || '-'}</span></div>`;
       }
       list.innerHTML = html;
     }
 
     async function finishSession() {
       if (state === 'REST' && activeRound) {
-        activeRound.endTroughHr = currentHr;
+        if (currentHr && (activeRound.endTroughHr === null || currentHr < activeRound.endTroughHr)) {
+          activeRound.endTroughHr = currentHr;
+        }
         activeRound.restDurationSec = getElapsedSec();
         roundsData.push(activeRound);
         activeRound = null;
