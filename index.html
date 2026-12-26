@@ -3,7 +3,17 @@
 <head>
   <base target="_top">
   <style>
-    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --blue: #3b82f6; --green: #10b981; --red: #ef4444; --amber: #f59e0b; }
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --blue: #3b82f6;
+      --light-blue: #38bdf8;
+      --green: #10b981;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
     * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
     body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
     .card { background: var(--card); border-radius: 14px; padding: 16px; margin-bottom: 14px; box-shadow: 0 4px 12px rgba(0,0,0,0.3); }
@@ -21,11 +31,13 @@
     .btn { width: 100%; padding: 18px; border: none; border-radius: 14px; font-size: 1.1rem; font-weight: 700; cursor: pointer; color: #fff; transition: transform 0.05s; }
     .btn:active { transform: scale(0.98); }
     .btn-blue { background: var(--blue); }
+    .btn-light-blue { background: var(--light-blue); color: #0f172a; }
     .btn-green { background: var(--green); }
     .btn-amber { background: var(--amber); color: #0f172a; }
     .btn-red { background: var(--red); }
     .btn-sm { padding: 10px; font-size: 0.9rem; }
     .split-item { font-size: 0.85rem; padding: 8px 0; border-bottom: 1px solid #334155; display: flex; justify-content: space-between; }
+    .split-item:last-child { border-bottom: none; }
     .ex-pill { display: inline-block; background: #0f172a; padding: 4px 8px; border-radius: 6px; font-size: 0.8rem; margin: 2px; color: #cbd5e1; }
   </style>
 </head>
@@ -63,7 +75,7 @@
   <!-- ACTIVE WORKOUT PANEL -->
   <div id="activeCard" class="card" style="display:none;">
     <div style="display:flex; justify-content:space-between; align-items:center;">
-      <strong id="phaseTitle" style="font-size:1.1rem; color:var(--amber);">WARMUP PHASE</strong>
+      <strong id="phaseTitle" style="font-size:1.1rem; color:var(--light-blue);">WARMUP PHASE</strong>
       <span id="roundBadge" class="badge">Warmup</span>
     </div>
     <div class="timer-row">
@@ -80,8 +92,7 @@
       <label>Round Air Bike Watts (Adjust if needed)</label>
       <input type="number" id="liveWattsInput" value="270">
     </div>
-    <button id="lapBtn" class="btn btn-amber" onclick="handleLap()">END WARMUP / START ROUND 1</button>
-    <button id="finishBtn" class="btn btn-red btn-sm" style="margin-top:12px; display:none;" onclick="finishSession()">FINISH & SAVE TO GOOGLE SHEET</button>
+    <button id="lapBtn" class="btn btn-light-blue" onclick="handleLap()">END WARMUP / START ROUND 1</button>
   </div>
 
   <!-- LIVE LOG PREVIEW -->
@@ -90,8 +101,11 @@
     <div id="splitsList"></div>
   </div>
 
+  <!-- END WORKOUT BUTTON (VISIBLE BELOW CAPTURED SPLITS DURING RECOVERY) -->
+  <button id="finishBtn" class="btn btn-red" style="display:none; margin-bottom:20px;" onclick="finishSession()">END WORKOUT (CAPTURE FINAL TROUGH HR & SAVE)</button>
+
   <script>
-    const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzTxbeG68eoyYe7amHpq2ums_o13y0lW1F6wAjMvR3yinqH-hgDvEICF5OXYY5IAgyg/exec';
+    const APPS_SCRIPT_URL = 'https://google.com';
 
     let appData = null;
     let currentHr = null;
@@ -188,6 +202,7 @@
       document.getElementById('setupCard').style.display = 'none';
       document.getElementById('activeCard').style.display = 'block';
       document.getElementById('logCard').style.display = 'block';
+      document.getElementById('finishBtn').style.display = 'none';
       document.getElementById('anchorHrDisplay').textContent = currentHr || '--';
       document.getElementById('anchorHrLabel').textContent = 'PRE-WARMUP HR';
       startClock();
@@ -229,7 +244,7 @@
         bikeDurationSec: Number(document.getElementById('bikeSecInput').value) || 60
       };
       document.getElementById('phaseTitle').textContent = `ROUND ${roundNum} — ACTIVE WORK`;
-      document.getElementById('phaseTitle').style.color = 'var(--green)';
+      document.getElementById('phaseTitle').style.color = 'var(--amber)';
       document.getElementById('roundBadge').textContent = `Round ${roundNum}`;
       document.getElementById('anchorHrDisplay').textContent = startingTroughHr || '--';
       document.getElementById('anchorHrLabel').textContent = 'START TROUGH HR';
@@ -237,21 +252,22 @@
       document.getElementById('finishBtn').style.display = 'none';
       const btn = document.getElementById('lapBtn');
       btn.textContent = `LAP: END ROUND ${roundNum} (CAPTURE PEAK HR)`;
-      btn.className = 'btn btn-red';
+      btn.className = 'btn btn-amber';
       startClock();
     }
 
     function beginRestPeriod() {
       state = 'REST';
-      document.getElementById('phaseTitle').textContent = `ROUND ${activeRound.roundNum} — REST INTERVAL`;
-      document.getElementById('phaseTitle').style.color = 'var(--blue)';
+      const nextRoundNum = activeRound.roundNum + 1;
+      document.getElementById('phaseTitle').textContent = `ROUND ${activeRound.roundNum} — RECOVERY`;
+      document.getElementById('phaseTitle').style.color = 'var(--light-blue)';
       document.getElementById('anchorHrDisplay').textContent = activeRound.peakHr || '--';
       document.getElementById('anchorHrLabel').textContent = 'PEAK HR';
       document.getElementById('wattsAdjustBox').style.display = 'none';
       document.getElementById('finishBtn').style.display = 'block';
       const btn = document.getElementById('lapBtn');
-      btn.textContent = `LAP: START ROUND ${activeRound.roundNum + 1} (CAPTURE TROUGH HR)`;
-      btn.className = 'btn btn-green';
+      btn.textContent = `END RECOVERY / START ROUND ${nextRoundNum}`;
+      btn.className = 'btn btn-light-blue';
       startClock();
     }
 
@@ -259,11 +275,10 @@
       const list = document.getElementById('splitsList');
       let html = `<div class="split-item"><span>Warmup (${warmupData.durationSec}s)</span><span>Start: ${warmupData.startHr || '-'} → End: ${warmupData.endHr || '-'} bpm</span></div>`;
       roundsData.forEach(r => {
-
         html += `<div class="split-item"><span>Round ${r.roundNum} (${r.watts}W)</span><span>Trough: ${r.startTroughHr || '-'} → Peak: ${r.peakHr || '-'} → Rest Trough: ${r.endTroughHr || '-'}</span></div>`;
       });
       if (activeRound && state === 'REST') {
-        html += `<div class="split-item" style="color:var(--amber);"><span>Round ${activeRound.roundNum} (Resting...)</span><span>Start: ${activeRound.startTroughHr || '-'} → Peak: ${activeRound.peakHr || '-'} bpm</span></div>`;
+        html += `<div class="split-item" style="color:var(--light-blue);"><span>Round ${activeRound.roundNum} (Recovering...)</span><span>Start: ${activeRound.startTroughHr || '-'} → Peak: ${activeRound.peakHr || '-'} bpm</span></div>`;
       }
       list.innerHTML = html;
     }
@@ -273,6 +288,8 @@
         activeRound.endTroughHr = currentHr;
         activeRound.restDurationSec = getElapsedSec();
         roundsData.push(activeRound);
+        activeRound = null;
+        renderSplits();
       }
       clearInterval(timerInterval);
 
@@ -303,7 +320,7 @@
         alert(`Saved ${res.roundsSaved} rounds (${res.rowsWritten} rows) to your Google Sheet!`);
         location.reload();
       } catch (err) {
-        finishBtn.textContent = 'FINISH & SAVE TO GOOGLE SHEET';
+        finishBtn.textContent = 'END WORKOUT (CAPTURE FINAL TROUGH HR & SAVE)';
         finishBtn.disabled = false;
         alert('Error saving: ' + err.message);
       }
