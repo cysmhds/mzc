@@ -106,7 +106,7 @@
 
   <script>
     const APPS_SCRIPT_URL = 'https://script.google.com/macros/s/AKfycbzTxbeG68eoyYe7amHpq2ums_o13y0lW1F6wAjMvR3yinqH-hgDvEICF5OXYY5IAgyg/exec';
-    const GRACE_WINDOW_MS = 15000; // 15-second overshoot/undershoot window across transitions
+    const GRACE_WINDOW_MS = 15000;
 
     let appData = null;
     let currentHr = null;
@@ -116,6 +116,7 @@
     let warmupData = { startHr: null, endHr: null, durationSec: 0 };
     let roundsData = [];
     let activeRound = null;
+    let lastCurveBucket = 0;
 
     window.onload = async () => {
       try {
@@ -195,7 +196,6 @@
           document.getElementById('anchorHrDisplay').textContent = hr;
         }
       } else if (state === 'WORK' && activeRound) {
-        // 1. Extend previous rest's trough tracking into the first 15s of the new work round
         if (elapsedMs <= GRACE_WINDOW_MS) {
           if (roundsData.length > 0) {
             const prevRound = roundsData[roundsData.length - 1];
@@ -205,7 +205,6 @@
               renderSplits();
             }
           } else {
-            // Round 1: check if HR dips right after Warmup ends
             if (warmupData.endHr === null || hr < warmupData.endHr) {
               warmupData.endHr = hr;
               activeRound.startTroughHr = hr;
@@ -213,22 +212,16 @@
             }
           }
         }
-
-        // 2. Continuously track highest Peak HR during active work
         if (activeRound.peakHr === null || hr > activeRound.peakHr) {
           activeRound.peakHr = hr;
         }
         updateSecondaryDisplay();
       } else if (state === 'REST' && activeRound) {
-        // 1. Extend Peak HR tracking into the first 15s of recovery (post-sprint overshoot)
         if (elapsedMs <= GRACE_WINDOW_MS && (activeRound.peakHr === null || hr > activeRound.peakHr)) {
           activeRound.peakHr = hr;
-          // Reset trough from the new true peak so early climb isn't counted as trough
           activeRound.endTroughHr = hr;
           renderSplits();
         }
-
-        // 2. Continuously track lowest Trough HR during recovery
         if (activeRound.endTroughHr === null || hr < activeRound.endTroughHr) {
           activeRound.endTroughHr = hr;
           renderSplits();
@@ -255,12 +248,22 @@
 
     function startClock() {
       phaseStartMs = Date.now();
+      lastCurveBucket = 0;
       clearInterval(timerInterval);
       timerInterval = setInterval(() => {
         const sec = Math.floor((Date.now() - phaseStartMs) / 1000);
         const m = String(Math.floor(sec / 60)).padStart(2, '0');
         const s = String(sec % 60).padStart(2, '0');
         document.getElementById('phaseTimer').textContent = `${m}:${s}`;
+
+        // Capture 30-second HR recovery checkpoints (30s, 60s, 90s, 120s...) during REST
+        if (state === 'REST' && activeRound && currentHr) {
+          const bucket = Math.floor(sec / 30);
+          if (bucket > lastCurveBucket) {
+            lastCurveBucket = bucket;
+            activeRound.recoveryCurve.push(`${bucket * 30}s:${currentHr}`);
+          }
+        }
       }, 250);
     }
 
@@ -317,7 +320,8 @@
         roundDurationSec: 0,
         restDurationSec: 0,
         watts: Number(document.getElementById('liveWattsInput').value) || 0,
-        bikeDurationSec: Number(document.getElementById('bikeSecInput').value) || 60
+        bikeDurationSec: Number(document.getElementById('bikeSecInput').value) || 60,
+        recoveryCurve: []
       };
       document.getElementById('phaseTitle').textContent = `ROUND ${roundNum} — ACTIVE WORK`;
       document.getElementById('phaseTitle').style.color = 'var(--amber)';
@@ -396,7 +400,11 @@
         const res = await response.json();
         if (res.error) throw new Error(res.error);
 
-        alert(`Saved ${res.roundsSaved} rounds (${res.rowsWritten} rows) to your Google Sheet!`);
+        let msg = `Saved ${res.roundsSaved} rounds (${res.rowsWritten} rows) to your Google Sheet!`;
+        if (res.newMaxHr) {
+          msg += `\n\nNEW MAX HR DETECTED: ${res.newMaxHr} bpm (Updated in User Profile!)`;
+        }
+        alert(msg);
         location.reload();
       } catch (err) {
         finishBtn.textContent = 'END WORKOUT (CAPTURE FINAL TROUGH HR & SAVE)';
